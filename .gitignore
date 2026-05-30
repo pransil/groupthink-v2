@@ -1,0 +1,8 @@
+.env
+app_settings.json
+topics/
+deno.lock
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+.DS_Store

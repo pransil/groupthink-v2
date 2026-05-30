@@ -1,0 +1,33 @@
+{
+  "lock": false,
+  "tasks": {
+    "test": "deno test --allow-read --allow-write --allow-env",
+    "dev": "deno run --watch --allow-net --allow-read --allow-write --allow-env --env-file server/main.ts",
+    "serve": "deno run --allow-net --allow-read --allow-write --allow-env --env-file server/main.ts",
+    "fmt": "deno fmt",
+    "lint": "deno lint",
+    "check": "deno check server/**/*.ts shared/**/*.ts tests/**/*.ts"
+  },
+  "imports": {
+    "@std/path": "jsr:@std/path@^1.0.8",
+    "@std/fs": "jsr:@std/fs@^1.0.9",
+    "@std/assert": "jsr:@std/assert@^1.0.10",
+    "hono": "jsr:@hono/hono@^4",
+    "hono/streaming": "jsr:@hono/hono@^4/streaming",
+    "hono/cors": "jsr:@hono/hono@^4/cors",
+    "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@^0.100",
+    "openai": "npm:openai@^6",
+    "@google/genai": "npm:@google/genai@^1"
+  },
+  "fmt": {
+    "lineWidth": 100,
+    "exclude": ["topics/", "web/"]
+  },
+  "lint": {
+    "exclude": ["topics/", "web/"]
+  },
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitOverride": true
+  }
+}
