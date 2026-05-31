@@ -5,7 +5,7 @@
  */
 
 import type { LlmName } from "../shared/types.ts";
-import { enabledLlms, tavilyApiKey } from "./config.ts";
+import { defaultModel, enabledLlms, MODEL_PRICING, tavilyApiKey } from "./config.ts";
 import { buildLlms, LLMRouter } from "./core/llmRouter.ts";
 import { createDefaultClients } from "./core/providerClients.ts";
 import { GroupThink } from "./core/groupthink.ts";
@@ -16,8 +16,8 @@ export interface RunConfig {
   useWebSearch?: boolean;
   searchMaxResults?: number;
   searchFullContent?: boolean;
-  /** Which LLM synthesizes the final summary (defaults to the first enabled). */
-  synthesisLlm?: string;
+  /** Which LLM writes the final summary (defaults to Anthropic, then first enabled). */
+  finalSummaryLlm?: string;
   /** Per-LLM model overrides (from the selected tiers). */
   models?: Partial<Record<LlmName, string>>;
 }
@@ -34,13 +34,20 @@ export async function createProductionGroupThink(cfg: RunConfig = {}): Promise<G
   const wantSearch = cfg.useWebSearch ?? true;
   const webSearch = wantSearch && tavilyApiKey() ? new WebSearch() : null;
 
-  const synthName = cfg.synthesisLlm && names.includes(cfg.synthesisLlm as typeof names[number])
-    ? cfg.synthesisLlm
-    : names[0];
+  const summaryName =
+    cfg.finalSummaryLlm && names.includes(cfg.finalSummaryLlm as typeof names[number])
+      ? cfg.finalSummaryLlm
+      : names[0];
+
+  // Use the cheapest enabled model for the throwaway "should we search?" decision.
+  const outputPrice = (n: LlmName) =>
+    MODEL_PRICING[cfg.models?.[n] ?? defaultModel(n)]?.[1] ?? Infinity;
+  const cheapestName = [...names].sort((a, b) => outputPrice(a) - outputPrice(b))[0];
 
   return new GroupThink({
     router,
-    synthesisLlm: router.getLlm(synthName),
+    finalSummaryLlm: router.getLlm(summaryName),
+    searchDecisionLlm: router.getLlm(cheapestName),
     webSearch,
     useWebSearch: wantSearch,
     searchMaxResults: cfg.searchMaxResults,
@@ -55,7 +62,7 @@ export function createGroupThinkFromSettings(): Promise<GroupThink> {
     useWebSearch: s.useWebSearch,
     searchMaxResults: s.searchMaxResults,
     searchFullContent: s.searchFullContent,
-    synthesisLlm: s.synthesisLlm ?? undefined,
+    finalSummaryLlm: s.finalSummaryLlm ?? undefined,
     models: modelMap(s),
   });
 }

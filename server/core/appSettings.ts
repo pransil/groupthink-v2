@@ -13,16 +13,21 @@ import { MODEL_TIERS, settingsFile, type Tier } from "../config.ts";
 export interface AppSettings {
   /** Selected quality/cost tier per LLM. */
   tiers: Record<LlmName, Tier>;
-  /** Which LLM synthesizes the final summary (null = first enabled). */
-  synthesisLlm: LlmName | null;
+  /**
+   * Which LLM writes the final summary from both rounds of responses.
+   * null = auto (first enabled). Defaults to Anthropic/Claude.
+   */
+  finalSummaryLlm: LlmName | null;
   useWebSearch: boolean;
   searchMaxResults: number;
   searchFullContent: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  tiers: { claude: "high", gpt: "high", gemini: "medium", deepseek: "high" },
-  synthesisLlm: null,
+  // gpt defaults to "medium" (gpt-5-mini): gpt-5 ("high") costs ~10x the others
+  // per token, so it would dominate the cost of a run.
+  tiers: { claude: "high", gpt: "medium", gemini: "medium", deepseek: "high" },
+  finalSummaryLlm: "claude",
   useWebSearch: true,
   searchMaxResults: 5,
   searchFullContent: false,
@@ -41,10 +46,12 @@ export function normalizeSettings(raw: unknown): AppSettings {
       if (typeof t === "string" && VALID_TIERS.includes(t as Tier)) tiers[llm] = t as Tier;
     }
   }
-  const synthesisLlm = r.synthesisLlm && LLMS.includes(r.synthesisLlm) ? r.synthesisLlm : null;
+  const finalSummaryLlm = r.finalSummaryLlm && LLMS.includes(r.finalSummaryLlm)
+    ? r.finalSummaryLlm
+    : null;
   return {
     tiers,
-    synthesisLlm,
+    finalSummaryLlm,
     useWebSearch: typeof r.useWebSearch === "boolean"
       ? r.useWebSearch
       : DEFAULT_SETTINGS.useWebSearch,

@@ -10,13 +10,13 @@ import {
 Deno.test("normalizeSettings drops invalid values and clamps", () => {
   const s = normalizeSettings({
     tiers: { claude: "ultra", gpt: "quick" },
-    synthesisLlm: "not-an-llm",
+    finalSummaryLlm: "not-an-llm",
     searchMaxResults: 999,
     useWebSearch: false,
   });
   assertEquals(s.tiers.claude, DEFAULT_SETTINGS.tiers.claude); // "ultra" rejected
   assertEquals(s.tiers.gpt, "quick"); // valid override kept
-  assertEquals(s.synthesisLlm, null); // invalid LLM rejected
+  assertEquals(s.finalSummaryLlm, null); // invalid LLM rejected
   assertEquals(s.searchMaxResults, 20); // clamped to max
   assertEquals(s.useWebSearch, false);
 });
@@ -29,7 +29,7 @@ Deno.test("save then load round-trips", async () => {
   const base = await Deno.makeTempDir({ prefix: "gt_settings_" });
   try {
     const path = `${base}/app_settings.json`;
-    const custom = { ...DEFAULT_SETTINGS, useWebSearch: false, synthesisLlm: "gpt" as const };
+    const custom = { ...DEFAULT_SETTINGS, useWebSearch: false, finalSummaryLlm: "gpt" as const };
     await saveSettings(custom, path);
     assertEquals(loadSettings(path), custom);
   } finally {

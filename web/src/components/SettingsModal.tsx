@@ -130,11 +130,16 @@ export function SettingsModal({ onClose, onChanged }: Props) {
               ))}
 
               <div className="form-row">
-                <label>Synthesis model</label>
+                <label title="Writes the final summary from both rounds of responses">
+                  Final-summary model
+                </label>
                 <select
-                  value={draft.synthesisLlm ?? ""}
+                  value={draft.finalSummaryLlm ?? ""}
                   onChange={(e) =>
-                    setDraft({ ...draft, synthesisLlm: (e.target.value || null) as LlmName | null })}
+                    setDraft({
+                      ...draft,
+                      finalSummaryLlm: (e.target.value || null) as LlmName | null,
+                    })}
                 >
                   <option value="">auto (first enabled)</option>
                   {snap.enabledLlms.map((llm) => <option key={llm} value={llm}>{llm}</option>)}

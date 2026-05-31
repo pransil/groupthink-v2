@@ -8,9 +8,48 @@ import {
   WEB_GROUNDING_NOTICE,
 } from "../server/core/groupthink.ts";
 import { WebSearch } from "../server/core/webSearch.ts";
+import type { BaseLLM } from "../server/core/llmRouter.ts";
 import { TopicManager } from "../server/core/topicManager.ts";
 import type { IterationEvent } from "../shared/types.ts";
 import { fakeRouter } from "./_fakes.ts";
+
+/** A stand-in decision LLM that always returns the given JSON content. */
+function fakeDecisionLlm(json: string): BaseLLM {
+  return {
+    name: "gemini",
+    model: "fake-decider",
+    query: () =>
+      Promise.resolve({
+        llm: "gemini",
+        model: "fake-decider",
+        content: json,
+        elapsed: 0,
+        error: null,
+        ok: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+      }),
+  };
+}
+
+/** A Tavily fetch double that records whether it was called. */
+function trackingSearch() {
+  const calls: string[] = [];
+  const fetchFn = ((_url: string | URL | Request, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)).query);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          answer: "Live answer.",
+          results: [{ title: "T", url: "https://src", score: 0.8, content: "snippet" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  }) as typeof fetch;
+  return { calls, webSearch: new WebSearch({ apiKey: "k", fetchFn }) };
+}
 
 async function withTopic(fn: (topic: TopicManager) => Promise<void>): Promise<void> {
   const base = await Deno.makeTempDir({ prefix: "gt_run_" });
@@ -87,6 +126,90 @@ Deno.test("run grounds in web search when enabled", async () => {
     assert(events.some((e) => e.type === "search_done"));
     // sources.md gained the discovered URL
     assertStringIncludes(await topic.readSources(), "https://src");
+  });
+});
+
+Deno.test("auto-search skips the web when the decider says it isn't needed", async () => {
+  await withTopic(async (topic) => {
+    const { calls, webSearch } = trackingSearch();
+    const events: IterationEvent[] = [];
+    const gt = new GroupThink({
+      router: fakeRouter(),
+      webSearch,
+      useWebSearch: true,
+      searchDecisionLlm: fakeDecisionLlm('{"search": false, "query": ""}'),
+    });
+    const result = await gt.run(topic, "What is a qubit, conceptually?", {
+      onEvent: (e) => events.push(e),
+    });
+
+    assertEquals(calls.length, 0, "Tavily should not be called");
+    assertEquals(result.searchResult, null);
+    assert(!events.some((e) => e.type === "search_started"));
+  });
+});
+
+Deno.test("auto-search uses the decider's optimized query when needed", async () => {
+  await withTopic(async (topic) => {
+    const { calls, webSearch } = trackingSearch();
+    const events: IterationEvent[] = [];
+    const gt = new GroupThink({
+      router: fakeRouter(),
+      webSearch,
+      useWebSearch: true,
+      searchDecisionLlm: fakeDecisionLlm('{"search": true, "query": "qubit breakthroughs 2026"}'),
+    });
+    await gt.run(topic, "any recent qubit news?", { onEvent: (e) => events.push(e) });
+
+    assertEquals(calls, ["qubit breakthroughs 2026"]);
+    const started = events.find((e) => e.type === "search_started");
+    assert(started && started.type === "search_started");
+    assertEquals(started.query, "qubit breakthroughs 2026");
+  });
+});
+
+Deno.test("explicit webSearchQuery forces a search and bypasses the decider", async () => {
+  await withTopic(async (topic) => {
+    const { calls, webSearch } = trackingSearch();
+    const gt = new GroupThink({
+      router: fakeRouter(),
+      webSearch,
+      useWebSearch: true,
+      // Decider would say no, but the explicit query wins.
+      searchDecisionLlm: fakeDecisionLlm('{"search": false, "query": ""}'),
+    });
+    await gt.run(topic, "concept question", { webSearchQuery: "forced query" });
+    assertEquals(calls, ["forced query"]);
+  });
+});
+
+Deno.test("final-summary LLM is used and receives both rounds of responses", async () => {
+  await withTopic(async (topic) => {
+    let captured = "";
+    const finalSummaryLlm: BaseLLM = {
+      name: "claude",
+      model: "summarizer",
+      query: (prompt: string) => {
+        captured = prompt;
+        return Promise.resolve({
+          llm: "claude",
+          model: "summarizer",
+          content: "FINAL SUMMARY",
+          elapsed: 0,
+          error: null,
+          ok: true,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+        });
+      },
+    };
+    const gt = new GroupThink({ router: fakeRouter(), useWebSearch: false, finalSummaryLlm });
+    const result = await gt.run(topic, "q");
+
+    assertEquals(result.summary, "FINAL SUMMARY");
+    assertStringIncludes(captured, "Round 1 — Initial Responses");
+    assertStringIncludes(captured, "Round 2 — GroupThink Responses");
   });
 });
 

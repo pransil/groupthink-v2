@@ -105,6 +105,31 @@ export const SYNTHESIS_SYSTEM =
   "7. Prefer plain, direct language. Cut hedging, filler, and repetition.\n\n" +
   "Produce a clear, concise summary that faithfully represents the provided content.";
 
+export const SEARCH_DECISION_SYSTEM =
+  "You decide whether a research query needs CURRENT information from the web.\n\n" +
+  "Set search=true when a good answer depends on anything that changes over time or " +
+  "may have changed since your training cutoff: recent events, news, prices, releases, " +
+  "versions, statistics, schedules, 'latest/current/today', or named people/products " +
+  "whose status evolves. Set search=false for timeless, conceptual, or purely analytical " +
+  "questions (definitions, math, how-something-works, opinion/writing).\n\n" +
+  "When search=true, write an optimized web-search query: concise keywords (not a full " +
+  "sentence), include the current year if recency matters, drop filler words.\n\n" +
+  'Respond with ONLY a JSON object, no prose: {"search": boolean, "query": string}. ' +
+  "If search is false, set query to an empty string.";
+
+/** Parse the decision model's JSON; tolerant of code fences / surrounding text. */
+function parseSearchDecision(raw: string): { search: boolean; query: string } | null {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const obj = JSON.parse(match[0]) as { search?: unknown; query?: unknown };
+    if (typeof obj.search !== "boolean") return null;
+    return { search: obj.search, query: typeof obj.query === "string" ? obj.query : "" };
+  } catch {
+    return null;
+  }
+}
+
 function hasSearch(s: SearchResult | null): s is SearchResult {
   return !!s && s.ok && s.sources.length > 0;
 }
@@ -176,6 +201,7 @@ function buildGroupthinkPrompt(
 
 function buildSynthesisPrompt(
   query: string,
+  initialResponses: LlmResponse[],
   gtResponses: LlmResponse[],
   search: SearchResult | null,
 ): string {
@@ -190,7 +216,17 @@ function buildSynthesisPrompt(
         searchResultToMarkdown(search) + "\n",
     );
   }
-  parts.push("## GroupThink Responses from Multiple AI Models\n");
+  parts.push(
+    "You are given BOTH rounds of a multi-model research session: each model's " +
+      "initial independent answer (Round 1), and each model's revised answer after " +
+      "reviewing the others (Round 2). Weigh both — Round 2 is usually more refined, " +
+      "but Round 1 may preserve correct details that later got dropped.\n",
+  );
+  parts.push("## Round 1 — Initial Responses\n");
+  for (const r of initialResponses) {
+    if (r.ok) parts.push(responseToMarkdown(r));
+  }
+  parts.push("## Round 2 — GroupThink Responses\n");
   for (const r of gtResponses) {
     if (r.ok) parts.push(responseToMarkdown(r));
   }
@@ -220,13 +256,21 @@ function stamp(): string {
 export interface GroupThinkOptions {
   /** Router used for both the initial and GroupThink passes. */
   router: LLMRouter;
-  /** LLM used for the final synthesis (defaults to the router's first active LLM). */
-  synthesisLlm?: BaseLLM;
+  /**
+   * LLM that writes the final summary from both rounds of responses.
+   * Defaults to the router's first active LLM.
+   */
+  finalSummaryLlm?: BaseLLM;
   /** Web search client; when omitted or useWebSearch=false, grounding is skipped. */
   webSearch?: WebSearch | null;
   useWebSearch?: boolean;
   searchMaxResults?: number;
   searchFullContent?: boolean;
+  /**
+   * LLM used for the cheap "do we need to search, and with what query?" decision.
+   * Defaults to the router's first active LLM. Pass the cheapest model to minimize cost.
+   */
+  searchDecisionLlm?: BaseLLM;
 }
 
 export interface RunOptions {
@@ -236,19 +280,44 @@ export interface RunOptions {
 
 export class GroupThink {
   private router: LLMRouter;
-  private synthesisLlm?: BaseLLM;
+  private finalSummaryLlm?: BaseLLM;
   private webSearch: WebSearch | null;
   private useWebSearch: boolean;
   private searchMaxResults: number;
   private searchFullContent: boolean;
+  private searchDecisionLlm?: BaseLLM;
 
   constructor(opts: GroupThinkOptions) {
     this.router = opts.router;
-    this.synthesisLlm = opts.synthesisLlm;
+    this.finalSummaryLlm = opts.finalSummaryLlm;
     this.webSearch = opts.webSearch ?? null;
     this.useWebSearch = (opts.useWebSearch ?? true) && this.webSearch !== null;
     this.searchMaxResults = opts.searchMaxResults ?? 5;
     this.searchFullContent = opts.searchFullContent ?? false;
+    this.searchDecisionLlm = opts.searchDecisionLlm;
+  }
+
+  /**
+   * Ask a cheap LLM whether the query needs current web info and, if so, for an
+   * optimized search query. On any failure, default to searching with the raw
+   * query so grounding is preferred when in doubt. Never throws.
+   */
+  private async decideSearch(query: string): Promise<{ search: boolean; query: string }> {
+    const llm = this.searchDecisionLlm ?? this.router.getLlm(this.router.activeLlms[0] ?? "");
+    if (!llm) return { search: true, query };
+    try {
+      const prompt = `Today's date is ${today()}.\n\nResearch query:\n${query}`;
+      const resp = await llm.query(prompt, SEARCH_DECISION_SYSTEM);
+      if (!resp.ok) return { search: true, query };
+      const decision = parseSearchDecision(resp.content);
+      if (!decision) return { search: true, query };
+      return {
+        search: decision.search,
+        query: decision.query.trim() || query,
+      };
+    } catch {
+      return { search: true, query };
+    }
   }
 
   get activeLlms(): string[] {
@@ -315,15 +384,20 @@ export class GroupThink {
     emit({ type: "iteration_started", iteration, topicSlug: topic.slug });
 
     try {
-      // ── Step 1: Web search (optional) ──────────────────────────────────────
+      // ── Step 1: Web search (optional, auto-decided) ────────────────────────
+      // An explicit webSearchQuery forces a search; otherwise a cheap LLM decides
+      // whether current info is needed and crafts an optimized query.
       if (this.useWebSearch && this.webSearch) {
-        const searchQuery = opts.webSearchQuery ?? query;
-        emit({ type: "search_started", query: searchQuery });
-        result.searchResult = await this.webSearch.searchAndSave(searchQuery, topic, {
-          maxResults: this.searchMaxResults,
-          fullContent: this.searchFullContent,
-        });
-        emit({ type: "search_done", result: result.searchResult });
+        const forced = opts.webSearchQuery?.trim();
+        const decision = forced ? { search: true, query: forced } : await this.decideSearch(query);
+        if (decision.search) {
+          emit({ type: "search_started", query: decision.query });
+          result.searchResult = await this.webSearch.searchAndSave(decision.query, topic, {
+            maxResults: this.searchMaxResults,
+            fullContent: this.searchFullContent,
+          });
+          emit({ type: "search_done", result: result.searchResult });
+        }
       }
 
       const costTracker = CostTracker.load(topic.dir);
@@ -373,13 +447,14 @@ export class GroupThink {
 
       // ── Step 5: Synthesis ──────────────────────────────────────────────────
       const okGt = result.groupthinkResponses.filter((r) => r.ok);
+      const okInitial = result.initialResponses.filter((r) => r.ok);
       let synthResponse: LlmResponse | null = null;
       if (okGt.length > 0) {
-        const synthLlm = this.synthesisLlm ??
+        const summaryLlm = this.finalSummaryLlm ??
           this.router.getLlm(this.router.activeLlms[0] ?? "");
-        if (synthLlm) {
-          const synthPrompt = buildSynthesisPrompt(query, okGt, result.searchResult);
-          synthResponse = await synthLlm.query(synthPrompt, SYNTHESIS_SYSTEM);
+        if (summaryLlm) {
+          const synthPrompt = buildSynthesisPrompt(query, okInitial, okGt, result.searchResult);
+          synthResponse = await summaryLlm.query(synthPrompt, SYNTHESIS_SYSTEM);
           if (synthResponse.ok) {
             result.summary = synthResponse.content;
           } else {

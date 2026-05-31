@@ -66,7 +66,7 @@ export type KeyName = "anthropic" | "openai" | "gemini" | "deepseek" | "tavily";
 
 export interface AppSettings {
   tiers: Record<LlmName, Tier>;
-  synthesisLlm: LlmName | null;
+  finalSummaryLlm: LlmName | null;
   useWebSearch: boolean;
   searchMaxResults: number;
   searchFullContent: boolean;
