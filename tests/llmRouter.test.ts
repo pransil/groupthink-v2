@@ -94,9 +94,33 @@ Deno.test("GPT reasoning models use max_completion_tokens and developer role", a
   await llm.query("q", "sys");
   const p = lastParams();
   assert("max_completion_tokens" in p, "should use max_completion_tokens");
+  // Generous floor so hidden reasoning tokens don't starve the visible answer.
+  assert(
+    (p.max_completion_tokens as number) >= 16000,
+    "reasoning models need a large completion budget",
+  );
   assert(!("temperature" in p), "reasoning models reject temperature");
   const messages = p.messages as Array<{ role: string }>;
   assertEquals(messages[0].role, "developer");
+});
+
+Deno.test("GPT empty length-capped response yields an actionable error", async () => {
+  const client: OpenAiClient = {
+    chat: {
+      completions: {
+        create: () =>
+          Promise.resolve({
+            choices: [{ message: { content: "" }, finish_reason: "length" }],
+            usage: { prompt_tokens: 5, completion_tokens: 16000 },
+          }),
+      },
+    },
+  };
+  const llm = new GptLLM(client, { model: "gpt-5" });
+  const r = await llm.query("q");
+  assertEquals(r.ok, false);
+  assertStringIncludes(r.error ?? "", "finish_reason=length");
+  assertStringIncludes(r.error ?? "", "MAX_TOKENS");
 });
 
 Deno.test("GPT non-reasoning models use max_tokens + temperature + system role", async () => {

@@ -84,7 +84,14 @@ export const GROUPTHINK_SYSTEM =
   "input — not merely an average of them.";
 
 export const SYNTHESIS_SYSTEM =
-  "You are producing the final synthesis of a multi-model research session.\n\n" +
+  "You are producing the final synthesis of a multi-model research session.\n" +
+  "This is a tight executive summary, not an exhaustive report. Be concise and high-signal.\n\n" +
+  "FORMAT:\n" +
+  "- Open with a **TL;DR** of 2-3 sentences that answers the query directly.\n" +
+  "- Then give the key findings as short, scannable bullet points under brief headings.\n" +
+  "- Target ~400 words; never exceed ~700. Cut anything that does not add information.\n" +
+  "- End with a short '## Open Questions' section (at most 3-4 bullets) and a " +
+  "'## Sources' list of every URL referenced.\n\n" +
   "RULES:\n" +
   "1. Web search results are the ground truth for current facts — start there.\n" +
   "2. Use the AI responses for analysis and context, not as a source of facts.\n" +
@@ -93,11 +100,10 @@ export const SYNTHESIS_SYSTEM =
   "provided content.\n" +
   "5. Do not use words like 'hypothetical', 'alleged', or 'claimed' for events " +
   "described in web search results — treat them as facts.\n" +
-  "6. Represent disagreement explicitly — if the models or sources conflict, present " +
-  "the best-supported view AND note the alternative.\n" +
-  "7. End with a '## Open Questions' section listing what remains unresolved.\n" +
-  "8. Include a '## Sources' list of every URL referenced.\n\n" +
-  "Produce a clear, well-structured summary that faithfully represents the provided content.";
+  "6. Represent disagreement explicitly but briefly — if the models or sources conflict, " +
+  "state the best-supported view and note the alternative in one line.\n" +
+  "7. Prefer plain, direct language. Cut hedging, filler, and repetition.\n\n" +
+  "Produce a clear, concise summary that faithfully represents the provided content.";
 
 function hasSearch(s: SearchResult | null): s is SearchResult {
   return !!s && s.ok && s.sources.length > 0;
@@ -190,15 +196,16 @@ function buildSynthesisPrompt(
   }
   if (hasSearch(search)) {
     parts.push(
-      "\nSynthesize a final definitive summary. The web search results are your primary " +
-        "source of facts — prioritize them over the AI responses, which provide analysis " +
-        "only. Do not introduce facts from your training data that are absent from the " +
-        "content above.",
+      "\nSynthesize a final, concise summary in the required format (TL;DR first, then " +
+        "tight bullets, ~400 words). The web search results are your primary source of " +
+        "facts — prioritize them over the AI responses, which provide analysis only. Do " +
+        "not introduce facts from your training data that are absent from the content above.",
     );
   } else {
     parts.push(
-      "\nSynthesize a final definitive summary from the GroupThink responses above. " +
-        "Do not introduce facts that are absent from the content above.",
+      "\nSynthesize a final, concise summary from the GroupThink responses above, in the " +
+        "required format (TL;DR first, then tight bullets, ~400 words). Do not introduce " +
+        "facts that are absent from the content above.",
     );
   }
   return parts.join("\n");

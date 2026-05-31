@@ -28,6 +28,13 @@ const GPT_COMPLETION_TOKEN_MODELS = new Set([
   "gpt-5-nano",
 ]);
 
+// Reasoning models spend max_completion_tokens on hidden reasoning *before* any
+// visible output. A small budget (e.g. MAX_TOKENS=4096) can be fully consumed by
+// reasoning, leaving an empty answer with finish_reason="length". Give them a
+// generous floor so reasoning + the visible answer both fit.
+const GPT_REASONING_HEADROOM = 12000;
+const GPT_REASONING_MIN_COMPLETION_TOKENS = 16000;
+
 // Newer OpenAI models use the "developer" role instead of "system".
 const GPT_DEVELOPER_ROLE_MODELS = new Set([
   "gpt-4.1",
@@ -206,7 +213,11 @@ export class GptLLM implements BaseLLM {
 
       const params: Record<string, unknown> = { model: this.model, messages };
       if (GPT_COMPLETION_TOKEN_MODELS.has(this.model)) {
-        params.max_completion_tokens = maxTokens();
+        // Budget must cover hidden reasoning tokens on top of the desired answer.
+        params.max_completion_tokens = Math.max(
+          maxTokens() + GPT_REASONING_HEADROOM,
+          GPT_REASONING_MIN_COMPLETION_TOKENS,
+        );
       } else {
         params.max_tokens = maxTokens();
         params.temperature = temperature();
@@ -219,6 +230,12 @@ export class GptLLM implements BaseLLM {
         const refusal = choice?.message?.refusal;
         const reason = choice?.finish_reason ?? "unknown";
         if (refusal) throw new Error(`Refusal: ${refusal}`);
+        if (reason === "length") {
+          throw new Error(
+            "Empty response (finish_reason=length): the token budget was consumed " +
+              "before any answer. Raise MAX_TOKENS or use a smaller/non-reasoning model.",
+          );
+        }
         if (reason !== "stop") {
           throw new Error(`Empty response (finish_reason=${reason})`);
         }
